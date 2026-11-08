@@ -70,10 +70,25 @@ def beep(u, pitch=DREAM_PITCH):
     return True
 
 
+def talk_switches():
+    """DREAM's two talk switches (app.py's /talkmute keeps them in DREAM/talk_mute.json):
+    {"talk_muted": her sound off, "chat_off": out of the fleet's conversations}."""
+    try:
+        with open(os.path.join(HERE, "..", "talk_mute.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        return {"talk_muted": bool(d.get("talk_muted")), "chat_off": bool(d.get("chat_off"))}
+    except (OSError, ValueError, AttributeError):
+        return {"talk_muted": False, "chat_off": False}
+
+
 def ask_aura(question, rift_url="http://127.0.0.1:5000", chirp=True):
-    """{"text": what DREAM says, "bf": AURA's Brainfuck word or None, "ok": reached her}."""
+    """{"text": what DREAM says, "bf": AURA's Brainfuck word or None, "ok": reached her}.
+    With DREAM's chat off neither of them beeps: she just asks in words. With her sound off
+    she doesn't beep "wx?" herself, but AURA still answers in Brainfuck."""
     base = find_aura(rift_url)
-    if chirp:
+    sw = talk_switches()
+    chirp = chirp and not sw["chat_off"]
+    if chirp and not sw["talk_muted"]:
         beep(WX_ASK)                                  # "wx?", in Brainfuck, before she asks in words
     try:
         a = requests.get(base + "/ask", params={"q": question, "chirp": "1" if chirp else "0"}, timeout=30).json()

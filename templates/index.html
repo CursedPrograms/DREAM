@@ -60,6 +60,12 @@
       <button class="qbtn" onclick="clearChat()">
         <span class="qbtn-icon">⌫</span> CLEAR LOG
       </button>
+      <button class="qbtn" id="talk-btn" onclick="talkSwitch('on')" title="Her beeps when she chats with the fleet (off: she chats quietly; RIFT has the same switch)">
+        <span class="qbtn-icon">♪</span> <span id="talk-label">CHAT SOUND: ON</span>
+      </button>
+      <button class="qbtn" id="chat-btn" onclick="talkSwitch('chat_off')" title="Her Brainfuck chats with the fleet at all (RIFT has the same switch)">
+        <span class="qbtn-icon">✉</span> <span id="chat-label">FLEET CHAT: ON</span>
+      </button>
     </nav>
   </aside>
 

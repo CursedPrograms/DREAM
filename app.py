@@ -506,7 +506,7 @@ def _prosody_args():
     if MIND is None:
         return []
     try:
-        return mind_voice.piper_args(MIND.prosody())
+        return mind_voice.piper_args(MIND.prosody(), PIPER_SR)
     except Exception:
         return []
 
@@ -1352,6 +1352,8 @@ def api_status():
     return jsonify({
         "state":       _state["value"],
         "sleeping":    _dream["sleeping"],
+        "talk_muted":  TALK.muted,
+        "chat_off":    TALK.chat_off,
         "ollama":      ollama_ok,
         "piper":       os.path.exists(PIPER_BIN),
         "voice_model": VOICE_MODEL is not None,
@@ -1663,6 +1665,9 @@ _SENSOR_COMMANDS = {"BUZZER", "ALARM ON", "ALARM OFF", "RGB OFF", "RGB RAINBOW"}
 # the mmWave says no one's here and hasn't for PEER_QUIET_SENSOR_S, or - with no
 # working sensor - nobody has talked to her for PEER_QUIET_NO_SENSOR_S.
 import peer_talk
+import talk_switch   # her Brainfuck talking muted or not: /talkmute (RIFT's Fleet/talk_mute.py)
+TALK = talk_switch.TalkSwitch(os.path.join(BASE_DIR, "talk_mute.json"))
+TALK.register(app)
 
 PEER_QUIET_SENSOR_S    = 5 * 60
 PEER_QUIET_NO_SENSOR_S = 10 * 60
@@ -1742,7 +1747,8 @@ def _peer_thought(text, kind):
         add_thought(text, kind)
 
 PEER = peer_talk.PeerTalk(THIS_NAME, PEER_PERSONA, MIND, _peer_generate, _peer_thought,
-                          _peer_speak, _peer_chirp, _peer_available)
+                          _peer_speak, _peer_chirp, _peer_available, muted=lambda: TALK.muted,
+                          chat_off=lambda: TALK.chat_off)
 peer_talk.register_routes(app, PEER)
 
 @app.route("/chirp")
@@ -1756,8 +1762,12 @@ def chirp():
         u = -1
     if not 0 <= u <= 16:   # 0-13 the phrasebook, 14-16 rock / paper / scissors
         return jsonify({"ok": False, "error": "use /chirp?u=0-16"}), 400
+    if TALK.chat_off:       # her chat switch is off (/talkmute): RIFT leaves her out
+        return TALK.refuse()
     if _dream["sleeping"]:  # the fleet's chatter doesn't wake her: RIFT leaves her be for a while
         return jsonify({"ok": False, "reason": "asleep"}), 409
+    if TALK.muted:          # her sound switch is off: said, not beeped
+        return TALK.silent()
     return jsonify({"ok": send_sensor_command(f"TALK:{u}")})
 
 

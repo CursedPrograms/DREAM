@@ -176,11 +176,21 @@ def prosody_for(mood, drives=None, hour=12.0, rng=random, desire=0.0):
     }
 
 
-def piper_args(prosody):
-    """The prosody dict as command-line flags for piper."""
+def piper_silence(seconds, sample_rate=22050):
+    """A pause piper.exe can't break. It writes int(rate * seconds * 2) bytes of silence between
+    sentences (piper-tts 1.4.2, __main__.py) and never checks that's even: 0.33 s at 22050 Hz is
+    7276.5 samples, 14553 bytes, and every 16-bit sample after it is read half a sample out, so
+    the next sentence plays as loud hiss ("DREAM online. <hiss>"). Whole samples, plus a quarter
+    of one so float rounding can't take int() below the even count."""
+    n = max(0, round(seconds * sample_rate))
+    return (n + 0.25) / sample_rate
+
+
+def piper_args(prosody, sample_rate=22050):
+    """The prosody dict as command-line flags for piper (sample_rate: the voice's, for the pause)."""
     return [
         "--length-scale", str(prosody["length_scale"]),
         "--noise-scale", str(prosody["noise_scale"]),
         "--noise-w-scale", str(prosody["noise_w_scale"]),
-        "--sentence-silence", str(prosody["sentence_silence"]),
+        "--sentence-silence", repr(piper_silence(prosody["sentence_silence"], sample_rate)),
     ]

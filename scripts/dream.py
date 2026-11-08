@@ -1033,7 +1033,7 @@ def _synthesize(text: str, wav_path: str, prosody: dict | None = None) -> bool:
             console.print(f"[red]Piper synth error: {e}[/red]")
             return False
 
-    args = mind_voice.piper_args(prosody) if (prosody and mind_voice) else []
+    args = mind_voice.piper_args(prosody, get_piper_sample_rate()) if (prosody and mind_voice) else []
     try:
         proc = subprocess.run(
             [PIPER_BIN, "-m", VOICE_MODEL, "-f", wav_path, *args, *dream_device.piper_args()],

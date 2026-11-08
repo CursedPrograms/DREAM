@@ -502,11 +502,19 @@ function onSleep(isAsleep) {
   }
 }
 
+let sseConn = null;
 function connectSSE() {
-  const sse = new EventSource('/events');
+  // One stream only: EventSource reconnects by itself, so a new one on every error used to leave
+  // the old one alive too, and they piled up (each event arriving 2, 4, 8 times) every time her
+  // server restarted
+  if (sseConn) sseConn.close();
+  const sse = sseConn = new EventSource('/events');
 
   sse.onopen = () => { $('dream-dot').className = 'on'; };
-  sse.onerror = () => { $('dream-dot').className = 'warn'; setTimeout(connectSSE, 5000); };
+  sse.onerror = () => {
+    $('dream-dot').className = 'warn';
+    if (sse.readyState === EventSource.CLOSED) setTimeout(() => { if (sseConn === sse) connectSSE(); }, 5000);
+  };
 
   sse.onmessage = e => {
     let d;

@@ -418,10 +418,21 @@ async function pollStatus() {
     const d = await r.json();
     $('dot-ollama').className = d.ollama ? 'dot on' : 'dot warn';
     $('dot-piper').className = d.piper ? 'dot on' : 'dot warn';
+    showTalkSwitches(d);
   } catch {
     $('dot-ollama').className = 'dot warn';
   }
   setTimeout(pollStatus, 10000);
+}
+
+/* Her two talk switches (/talkmute; RIFT has the same): her beeps when she chats, and the chatting itself */
+function showTalkSwitches(d) {
+  if (d.talk_muted === undefined) return;
+  $('talk-label').textContent = d.talk_muted ? 'CHAT SOUND: OFF' : 'CHAT SOUND: ON';
+  $('chat-label').textContent = d.chat_off ? 'FLEET CHAT: OFF' : 'FLEET CHAT: ON';
+}
+async function talkSwitch(which) {
+  try { showTalkSwitches(await (await fetch(`/talkmute?${which}=toggle`)).json()); } catch {}
 }
 
 /* ════════════════════════════════════════════════════════════════════════
