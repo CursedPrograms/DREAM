@@ -71,15 +71,17 @@ class Loaded:
 
 
 @pytest.mark.parametrize("engine,device,cuda,built,want", [
-    ("auto", "cuda", True, True, "torch"),          # NVIDIA with CUDA PyTorch: as before
+    ("auto", "cuda", True, True, "cpp-gpu"),        # NVIDIA: whisper.cpp on Vulkan, ~4x faster than PyTorch CUDA
     ("auto", "cuda", False, True, "cpp-gpu"),       # AMD: whisper.cpp on Vulkan
     ("auto", "auto", False, True, "cpp-gpu"),
-    ("auto", "cuda", False, False, "torch"),        # not built: PyTorch on the CPU
-    ("auto", "cpu", False, True, "torch"),          # Device cpu keeps auto on PyTorch's CPU
+    ("auto", "cuda", True, False, "torch-cuda"),    # not built: PyTorch on CUDA, as before
+    ("auto", "cuda", False, False, "torch-cpu"),    # not built, no CUDA: PyTorch on the CPU
+    ("auto", "cpu", False, True, "cpp-cpu"),        # Device cpu: whisper.cpp on the CPU
     ("whispercpp", "cpu", True, True, "cpp-cpu"),   # asked for: whisper.cpp, on the CPU
     ("whispercpp", "cuda", True, True, "cpp-gpu"),
-    ("whispercpp", "cuda", True, False, "torch"),   # asked for but not built: PyTorch
-    ("torch", "cuda", False, True, "torch"),
+    ("whispercpp", "cuda", True, False, "torch-cuda"),   # asked for but not built: PyTorch
+    ("torch", "cuda", False, True, "torch-cpu"),
+    ("torch", "cuda", True, True, "torch-cuda"),
 ])
 def test_engine_choice(monkeypatch, tmp_path, engine, device, cuda, built, want):
     _config(monkeypatch, tmp_path, WhisperEngine=engine, Device=device, WhisperModel="tiny.en")

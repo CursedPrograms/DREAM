@@ -506,7 +506,7 @@ Whisper runs on NVIDIA and AMD cards alike. `WhisperEngine` in the options menu 
 
 | `WhisperEngine` | What runs Whisper |
 |---|---|
-| `auto` (default) | PyTorch on an NVIDIA card (CUDA). Without CUDA (AMD, Intel, or no CUDA PyTorch): **whisper.cpp** on the GPU through **Vulkan**, if it's built. Otherwise PyTorch on the CPU. |
+| `auto` (default) | **whisper.cpp** on the GPU through **Vulkan** when it's built: NVIDIA, AMD and Intel alike. Otherwise PyTorch (CUDA, or the CPU). |
 | `torch` | always PyTorch (openai-whisper): CUDA or the CPU |
 | `whispercpp` | always whisper.cpp: Vulkan, CUDA or the CPU, whatever it was built with |
 
@@ -522,7 +522,7 @@ Whisper runs on NVIDIA and AMD cards alike. `WhisperEngine` in the options menu 
    download_weights.bat
    ```
 
-It builds with Visual Studio or MinGW. On Linux, `cpp_dream/build_whisper_gpu.sh` builds it too (`sudo apt install libvulkan-dev glslc`). DREAM prints where Whisper runs when it starts, for example `Whisper small.en (whisper.cpp) on AMD Radeon RX 6800 (vulkan)`. The first start after a build takes about 10 seconds longer: the graphics driver compiles whisper.cpp's GPU programs (Vulkan compute shaders) once and keeps them. Measured on an RTX 2060 through Vulkan, Whisper tiny.en: 0.06 s per clip, against 0.34 s on the processor.
+It builds with Visual Studio or MinGW. On Linux, `cpp_dream/build_whisper_gpu.sh` builds it too (`sudo apt install libvulkan-dev glslc`). DREAM prints where Whisper runs when it starts, for example `Whisper small.en (whisper.cpp) on AMD Radeon RX 6800 (vulkan)`. The first start after a build takes about 10 seconds longer: the graphics driver compiles whisper.cpp's GPU programs (Vulkan compute shaders) once and keeps them. Measured on an RTX 2060 (DREAM's transcribe, an 11 s clip): `small.en` takes **0.15 s** on whisper.cpp Vulkan, 0.62 s on PyTorch CUDA and 2.5 s on the processor; `tiny.en` 0.06 s vs 0.26 s. So whisper.cpp is the default even on NVIDIA.
 
 </details>
 

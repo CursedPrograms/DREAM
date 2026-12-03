@@ -18,9 +18,10 @@ On the GPU (Device cuda) it's about 4x faster than the CPU: small.en takes 0.5 s
 instead of 2 s on an RTX 2060, with 1.4 GB of VRAM.
 
 Config/DREAM/WhisperEngine picks what runs it, for NVIDIA and AMD alike:
-    auto        PyTorch on an NVIDIA GPU (CUDA); otherwise whisper.cpp (cpp_dream's whisper_serve)
-                when it's built - on the GPU through Vulkan, so AMD and Intel cards too;
-                otherwise PyTorch on the CPU
+    auto        whisper.cpp (cpp_dream's whisper_serve) when it's built - on the GPU through Vulkan,
+                NVIDIA, AMD and Intel alike; otherwise PyTorch (CUDA, or the CPU). Measured on the
+                RTX 2060 (2026-12-03, JFK clip, DREAM's transcribe): small.en 0.15 s on whisper.cpp
+                Vulkan vs 0.62 s on PyTorch CUDA, tiny.en 0.06 vs 0.26 s, same words
     torch       always PyTorch (openai-whisper): CUDA or the CPU
     whispercpp  always whisper.cpp: Vulkan, CUDA or the CPU, whatever it was built with
 Device cpu keeps either on the CPU. Build whisper.cpp with cpp_dream/build_whisper_gpu.bat;
@@ -92,7 +93,7 @@ def load():
     import dream_device
     n, eng = name(), engine()
     cpu_only = dream_device.choice("loop") == "cpu"
-    if eng == "whispercpp" or (eng == "auto" and not cpu_only and not dream_device._gpu_present()):
+    if eng in ("whispercpp", "auto"):
         m = _load_cpp(cpu_only, say_why=eng == "whispercpp")
         if m is not None:
             where = "CPU" if not m.gpu else f"{m.device_name} ({m.device.type})"
