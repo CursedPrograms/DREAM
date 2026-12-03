@@ -4,6 +4,7 @@
 #include "config.h"
 #include "wav.h"
 
+#include <ggml-backend.h>
 #include <whisper.h>
 
 #include <algorithm>
@@ -18,6 +19,19 @@ std::mutex g_mutex;               // one transcription at a time
 std::atomic<bool> g_ready{false};
 
 // Whisper marks non-speech as "[BLANK_AUDIO]", "(silence)", "[Music]" and so on.
+// The GPU whisper.cpp runs on (NVIDIA or AMD, through Vulkan or CUDA), "" when only the CPU
+std::string gpuName() {
+    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        const auto t = ggml_backend_dev_type(d);
+        if (t == GGML_BACKEND_DEVICE_TYPE_GPU || t == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+            const char* desc = ggml_backend_dev_description(d);
+            return std::string(desc && *desc ? desc : ggml_backend_dev_name(d)) + " (" + ggml_backend_dev_name(d) + ")";
+        }
+    }
+    return "";
+}
+
 bool isNonSpeechMarker(const std::string& t) {
     if (t.size() < 2) return false;
     char a = t.front(), b = t.back();
@@ -34,14 +48,16 @@ bool sttLoad(const std::string& modelPath) {
         return false;
     }
     whisper_context_params cp = whisper_context_default_params();
-    // Device from config.json. A whisper.cpp built without CUDA (build.bat's MinGW build)
-    // runs on the CPU either way.
-    cp.use_gpu = cfg().useGpu();
+    // Device from config.json. The GPU is whatever whisper.cpp was built for (build.bat: Vulkan
+    // when the Vulkan SDK is installed, so NVIDIA and AMD alike); a CPU build runs on the CPU either way.
+    const std::string gpu = cfg().useGpu() ? gpuName() : "";
+    cp.use_gpu = !gpu.empty();
     g_ctx = whisper_init_from_file_with_params(modelPath.c_str(), cp);
     if (!g_ctx) {
         dream::logf("Could not load the Whisper model.");
         return false;
     }
+    dream::logf("Whisper on %s", gpu.empty() ? "the CPU" : gpu.c_str());
     g_ready = true;
     return true;
 }

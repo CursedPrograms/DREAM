@@ -18,8 +18,11 @@ if defined MISSING (
     exit /b 1
 )
 
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release || goto :fail
-cmake --build build --target dream -j || goto :fail
+REM Whisper's GPU: build.bat [auto^|vulkan^|cuda^|cpu]  (auto: Vulkan when the Vulkan SDK is installed - NVIDIA and AMD)
+set "GPU=%~1"
+if "%GPU%"=="" set "GPU=auto"
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDREAM_GPU=%GPU% || goto :fail
+cmake --build build --target dream whisper_serve -j || goto :fail
 
 echo.
 echo Built: %~dp0build\dream.exe
