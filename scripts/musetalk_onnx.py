@@ -10,7 +10,7 @@ avatar's cached latents, blending) is done once per avatar or is plain OpenCV:
     vae_decoder.onnx       latents [B, 4, 32, 32] (1/scaling inside) -> image [B, 3, 256, 256] in [-1, 1]
 All FP16, as DREAM runs them in PyTorch.
 
-    python scripts/musetalk_onnx.py --export      make models/musetalk_onnx/ from models/musetalk (needs PyTorch)
+    python scripts/musetalk_onnx.py --export      make models/musetalk_onnx/ from models/musetalkV15 (needs CUDA PyTorch)
     python scripts/musetalk_onnx.py --reference   PyTorch's answers for fixed inputs, and its time (needs CUDA)
     python scripts/musetalk_onnx.py --check       ONNX Runtime against them, and its time (no PyTorch needed)
 """
@@ -23,8 +23,9 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "models", "musetalk_onnx")
-UNET_CONFIG = os.path.join(ROOT, "models", "musetalk", "musetalk.json")
-UNET_WEIGHTS = os.path.join(ROOT, "models", "musetalk", "pytorch_model.bin")
+# MuseTalk v1.5: what dream.py's lip-sync runs
+UNET_CONFIG = os.path.join(ROOT, "models", "musetalkV15", "musetalk.json")
+UNET_WEIGHTS = os.path.join(ROOT, "models", "musetalkV15", "unet.pth")
 WHISPER_DIR = os.path.join(ROOT, "models", "whisper")
 VAE_DIR = os.path.join(ROOT, "models", "sd-vae")
 FILES = ("whisper_encoder.onnx", "unet.onnx", "vae_decoder.onnx")
@@ -34,8 +35,20 @@ PROVIDERS = ["DmlExecutionProvider", "CUDAExecutionProvider", "MIGraphXExecution
              "ROCMExecutionProvider", "CPUExecutionProvider"]
 
 
+GPU_PROVIDERS = ("DmlExecutionProvider", "CUDAExecutionProvider", "MIGraphXExecutionProvider", "ROCMExecutionProvider")
+
+
 def available():
     return all(os.path.isfile(os.path.join(OUT, f)) for f in FILES)
+
+
+def gpu_provider():
+    """The GPU this ONNX Runtime can use ("" when only the CPU)."""
+    try:
+        import onnxruntime as ort
+    except ImportError:
+        return ""
+    return next((p for p in GPU_PROVIDERS if p in ort.get_available_providers()), "")
 
 
 class MuseTalkOnnx:
@@ -68,11 +81,30 @@ class MuseTalkOnnx:
         """latents [B, 8, 32, 32], audio [B, 50, 384] -> [B, 4, 32, 32]."""
         return self.unet.run(None, {"latents": latents.astype(np.float16), "audio": audio.astype(np.float16)})[0]
 
+    def frames(self, latents, audio):
+        """A batch straight through: latents [B, 8, 32, 32], audio [B, 50, 384] -> uint8 BGR faces [B, 256, 256, 3]."""
+        return self.decode(self.mouth(latents, audio))
+
     def decode(self, latents):
         """[B, 4, 32, 32] -> uint8 frames [B, 256, 256, 3] in BGR, like VAE.decode_latents."""
         image = self.vae.run(None, {"latents": latents.astype(np.float16)})[0].astype(np.float32)
         image = np.clip(image / 2 + 0.5, 0, 1).transpose(0, 2, 3, 1)
         return (image * 255).round().astype(np.uint8)[..., ::-1]
+
+
+class WhisperShim:
+    """Stands in for transformers' WhisperModel in MuseTalk's AudioProcessor.get_whisper_chunk: .encoder(mel,
+    output_hidden_states=True).hidden_states, from whisper_encoder.onnx."""
+
+    def __init__(self, onnx_model):
+        self._m = onnx_model
+        self.encoder = self._encode
+
+    def _encode(self, mel, output_hidden_states=True, **_):
+        import torch
+        out = self._m.audio_features(mel.detach().float().cpu().numpy())           # [1, 1500, 5, 384]
+        states = tuple(torch.from_numpy(out[:, :, i, :].astype(np.float32)) for i in range(out.shape[2]))
+        return type("Out", (), {"hidden_states": states})()
 
 
 # ---------------------------------------------------------------- export (PyTorch side)
@@ -137,7 +169,22 @@ def export():
             torch.onnx.export(model, args, os.path.join(OUT, name), input_names=names, output_names=["out"],
                               dynamic_axes=dyn or None, opset_version=17, do_constant_folding=True)
             print(f"  {name}: {os.path.getsize(os.path.join(OUT, name)) / 2**20:.0f} MB ({time.time() - t:.0f} s)")
+    pack(os.path.join(OUT, FILES[1]))
     return 0
+
+
+def pack(path):
+    """The exporter writes a big model's weights as hundreds of loose files beside it: put them back in one."""
+    import onnx
+    folder = os.path.dirname(path)
+    loose = [f for f in os.listdir(folder) if f.startswith(("_Constant", "Constant_", "onnx__"))]
+    if not loose:
+        return
+    model = onnx.load(path)
+    os.remove(path)
+    onnx.save_model(model, path)   # fits in one file (FP16 UNet: 1.6 GB)
+    for f in loose:
+        os.remove(os.path.join(folder, f))
 
 
 REF = os.path.join(OUT, "check_reference.npz")

@@ -246,6 +246,10 @@ with open(os.path.join(BASE_DIR, "config.json")) as f:
 CHAR_NAME       = config["Config"]["DREAM"]["CharName"]
 SYSTEM_PROMPT   = config["Config"]["DREAM"]["SystemPrompt"].format(name=CHAR_NAME)
 LIPSYNC_ENABLED = config["Config"]["DREAM"].get("LipsyncEnabled", True)
+# LipsyncEngine: what runs MuseTalk. auto: PyTorch on an NVIDIA card (CUDA); without CUDA (AMD, Intel) its ONNX
+# copy on the GPU through DirectML when it's there (scripts/musetalk_onnx.py); otherwise PyTorch on the CPU.
+# torch / onnx pick one.
+LIPSYNC_ENGINE = config["Config"]["DREAM"].get("LipsyncEngine", "auto")
 # 2.5D parallax on the avatar videos (depth_effect.py); off unless Enabled is true
 DEPTH_EFFECT    = {**depth_effect.DEFAULTS, **config["Config"]["DREAM"].get("DepthEffect", {})}
 
@@ -462,6 +466,7 @@ def exit_sleep():
 # MuseTalk models are loaded once at startup (same pattern as musetalk.py)
 _musetalk_loaded = False
 _mt_vae = _mt_unet = _mt_pe = _mt_audio_processor = _mt_whisper = None
+_mt_onnx = None        # musetalk_onnx.MuseTalkOnnx when LipsyncEngine runs MuseTalk through ONNX Runtime
 _mt_device = None
 _mt_weight_dtype = None
 _mt_timesteps = None
@@ -477,7 +482,7 @@ def _load_musetalk():
     """Lazy-load MuseTalk models once. Skips gracefully if not installed."""
     global _musetalk_loaded, _mt_vae, _mt_unet, _mt_pe
     global _mt_audio_processor, _mt_whisper
-    global _mt_device, _mt_weight_dtype, _mt_timesteps
+    global _mt_device, _mt_weight_dtype, _mt_timesteps, _mt_onnx
 
     if _musetalk_loaded:
         return True
@@ -499,31 +504,44 @@ def _load_musetalk():
         from musetalk.models.vae import VAE
         from musetalk.models.unet import UNet, PositionalEncoding
 
-        _mt_device       = torch.device("cuda" if CUDA_AVAILABLE else "cpu")
-        _mt_weight_dtype = torch.float16 if CUDA_AVAILABLE else torch.float32
+        import musetalk_onnx
+        use_onnx = LIPSYNC_ENGINE == "onnx" or (
+            LIPSYNC_ENGINE == "auto" and not CUDA_AVAILABLE and dream_device.choice() != "cpu"
+            and bool(musetalk_onnx.gpu_provider()))
+        if use_onnx and not musetalk_onnx.available():
+            console.print("[yellow]MuseTalk's ONNX copy isn't made yet (python scripts/musetalk_onnx.py --export "
+                          "on a PC with CUDA) - using PyTorch[/yellow]")
+            use_onnx = False
+
+        _mt_device       = torch.device("cuda" if CUDA_AVAILABLE and not use_onnx else "cpu")
+        _mt_weight_dtype = torch.float16 if _mt_device.type == "cuda" else torch.float32
 
         # Instantiate directly with absolute paths (bypasses load_all_model's
         # relative-path construction that only works from the project root)
-        _mt_vae  = VAE(model_path=os.path.join(models_dir, "sd-vae"))
-        _mt_unet = UNet(
-            unet_config=os.path.join(models_dir, "musetalkV15", "musetalk.json"),
-            model_path=os.path.join(models_dir, "musetalkV15", "unet.pth"),
-            device=_mt_device,
-        )
-        _mt_pe = PositionalEncoding(d_model=384)
-
-        _mt_pe         = _mt_pe.to(_mt_device).to(_mt_weight_dtype)
-        _mt_vae.vae    = _mt_vae.vae.to(_mt_device).to(_mt_weight_dtype)
-        _mt_unet.model = _mt_unet.model.to(_mt_device).to(_mt_weight_dtype)
-
+        _mt_vae  = VAE(model_path=os.path.join(models_dir, "sd-vae"))   # encodes her reference frames (cached)
+        _mt_vae.vae = _mt_vae.vae.to(_mt_device).to(_mt_weight_dtype)
         whisper_path = os.path.join(models_dir, "whisper")
         _mt_audio_processor = AudioProcessor(feature_extractor_path=whisper_path)
-        _mt_whisper = WhisperModel.from_pretrained(whisper_path)
-        _mt_whisper = _mt_whisper.to(device=_mt_device, dtype=_mt_weight_dtype).eval()
-        _mt_whisper.requires_grad_(False)
 
-        _mt_timesteps = torch.tensor([0], device=_mt_device)
-        console.print(f"[green]OK[/green] MuseTalk models on {_mt_device}")
+        if use_onnx:
+            # the three networks per line on any GPU (DirectML: NVIDIA, AMD, Intel)
+            _mt_onnx    = musetalk_onnx.MuseTalkOnnx()
+            _mt_whisper = musetalk_onnx.WhisperShim(_mt_onnx)
+            console.print(f"[green]OK[/green] MuseTalk through ONNX Runtime ({_mt_onnx.provider})")
+        else:
+            _mt_unet = UNet(
+                unet_config=os.path.join(models_dir, "musetalkV15", "musetalk.json"),
+                model_path=os.path.join(models_dir, "musetalkV15", "unet.pth"),
+                device=_mt_device,
+            )
+            _mt_pe = PositionalEncoding(d_model=384)
+            _mt_pe         = _mt_pe.to(_mt_device).to(_mt_weight_dtype)
+            _mt_unet.model = _mt_unet.model.to(_mt_device).to(_mt_weight_dtype)
+            _mt_whisper = WhisperModel.from_pretrained(whisper_path)
+            _mt_whisper = _mt_whisper.to(device=_mt_device, dtype=_mt_weight_dtype).eval()
+            _mt_whisper.requires_grad_(False)
+            _mt_timesteps = torch.tensor([0], device=_mt_device)
+            console.print(f"[green]OK[/green] MuseTalk models on {_mt_device}")
 
         # Build reference-video cache while still in this background thread.
         # _musetalk_loaded is only set True once the cache is ready, so
@@ -590,17 +608,37 @@ def _build_ref_cache():
             with open(coord_cache_path, "wb") as f:
                 pickle.dump(coord_list, f)
 
-        # ── VAE-encode all reference crops (GPU, cached in memory) ────────
-        console.print("[dim]Encoding reference latents...[/dim]")
-        latent_list = []
-        for bbox, frame in zip(coord_list, frame_list):
-            if bbox == coord_placeholder:
-                continue
-            x1, y1, x2, y2 = bbox
-            y2   = min(y2 + extra_margin, frame.shape[0])
-            crop = cv2.resize(frame[y1:y2, x1:x2], (256, 256),
-                              interpolation=cv2.INTER_LANCZOS4)
-            latent_list.append(_mt_vae.get_latents_for_unet(crop))
+        # ── VAE-encode all reference crops (cached in memory, and on disk for the next start:
+        #    a PC without CUDA encodes them on the CPU, so only once) ──────
+        import torch
+        st = os.stat(MUSETALK_TALK_VIDEO)
+        latent_cache = os.path.join(MUSETALK_OUT_DIR, f"{input_basename}_latents.pt")
+        latent_key = f"{st.st_size}:{int(st.st_mtime)}"
+        latent_list = None
+        if os.path.exists(latent_cache):
+            try:
+                saved = torch.load(latent_cache, map_location="cpu")
+                if saved.get("key") == latent_key:
+                    latent_list = [l.to(_mt_device, _mt_weight_dtype) for l in saved["latents"]]
+                    console.print("[dim]Loading cached reference latents...[/dim]")
+            except Exception:
+                latent_list = None
+        if latent_list is None:
+            console.print("[dim]Encoding reference latents...[/dim]")
+            latent_list = []
+            with torch.inference_mode():
+                for bbox, frame in zip(coord_list, frame_list):
+                    if bbox == coord_placeholder:
+                        continue
+                    x1, y1, x2, y2 = bbox
+                    y2   = min(y2 + extra_margin, frame.shape[0])
+                    crop = cv2.resize(frame[y1:y2, x1:x2], (256, 256),
+                                      interpolation=cv2.INTER_LANCZOS4)
+                    latent_list.append(_mt_vae.get_latents_for_unet(crop))
+            try:
+                torch.save({"key": latent_key, "latents": [l.float().cpu() for l in latent_list]}, latent_cache)
+            except Exception:
+                pass
 
         _mt_ref_fp    = FaceParsing(left_cheek_width=90, right_cheek_width=90)
         _mt_ref_cycle = (
@@ -682,10 +720,14 @@ def run_musetalk(audio_wav_path: str) -> str | None:
         )
         with torch.inference_mode():
             for wb, lb in gen:
-                af   = _mt_pe(wb)
-                lb   = lb.to(dtype=_mt_weight_dtype)
-                pred = _mt_unet.model(lb, _mt_timesteps, encoder_hidden_states=af).sample
-                for rf in _mt_vae.decode_latents(pred):
+                if _mt_onnx is not None:      # ONNX Runtime: positional encoding, UNet and VAE in one go
+                    faces = _mt_onnx.frames(lb.float().cpu().numpy(), wb.float().cpu().numpy())
+                else:
+                    af   = _mt_pe(wb)
+                    lb   = lb.to(dtype=_mt_weight_dtype)
+                    pred = _mt_unet.model(lb, _mt_timesteps, encoder_hidden_states=af).sample
+                    faces = _mt_vae.decode_latents(pred)
+                for rf in faces:
                     bbox      = coord_list_cycle[idx % len(coord_list_cycle)]
                     ori_frame = frame_list_cycle[idx % len(frame_list_cycle)].copy()
                     idx += 1

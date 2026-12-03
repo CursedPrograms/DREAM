@@ -25,6 +25,11 @@
     "torch",
     "whispercpp"
   ],
+  "Config/DREAM/LipsyncEngine": [
+    "auto",
+    "torch",
+    "onnx"
+  ],
   "Config/DREAM/Device": [
     "cuda",
     "cpu",

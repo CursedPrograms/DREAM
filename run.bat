@@ -28,6 +28,8 @@ if errorlevel 1 (
     "%PY%" -m pip install -r requirements.txt openai-whisper piper-tts pathvalidate sounddevice soundfile faster-whisper || goto :fail
     copy /y requirements.txt "%VENV%\requirements.installed" >nul
 )
+REM ONNX Runtime's DirectML build (any graphics card: NVIDIA, AMD, Intel): piper-tts keeps pulling the plain one in.
+"%PY%" scripts\ort_setup.py
 REM A half-finished pip run can leave TensorFlow without its __init__.py: it then "imports" as an
 REM empty shell, and her dreams quietly lose DeepDream. Put it back.
 if not exist "%VENV%\Lib\site-packages\tensorflow\__init__.py" (

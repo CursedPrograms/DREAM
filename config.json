@@ -15,6 +15,7 @@
     "DREAM": {
       "CharName": "DREAM",
       "LipsyncEnabled": false,
+      "LipsyncEngine": "auto",
       "InstantWake": false,
       "MirrorCamera": true,
       "SensorProxy": "",

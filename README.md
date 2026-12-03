@@ -530,15 +530,19 @@ It builds with Visual Studio or MinGW. On Linux, `cpp_dream/build_whisper_gpu.sh
 
 ### Lipsync Setup
 
-**MuseTalk on any GPU (in progress):** `scripts/musetalk_onnx.py` exports MuseTalk's three networks (Whisper-tiny encoder,
-UNet, VAE decoder) to ONNX and runs them with ONNX Runtime: DirectML on Windows (NVIDIA, AMD, Intel), CUDA, ROCm or the
-CPU. Checked against PyTorch on an RTX 2060 (2026-12-03): the face comes out the same (mean difference 0.002 on a
--1..1 scale); 8 frames take 0.80 s through DirectML against 0.54 s through PyTorch CUDA. Not wired into lip-sync yet.
+**MuseTalk on any GPU: `LipsyncEngine`.** `auto` (the default) keeps PyTorch on an NVIDIA card; without CUDA (AMD,
+Intel) DREAM runs MuseTalk's three networks (Whisper-tiny encoder, UNet, VAE decoder) through ONNX Runtime on the GPU
+(DirectML); `torch` or `onnx` pick one. Measured on an RTX 2060 (2026-12-03), one spoken line: 12.6 s through PyTorch
+CUDA, 16.1 s through ONNX DirectML, the same video (frames differ by half a shade of 255). `run.bat` keeps ONNX
+Runtime's DirectML build in `venv311` by itself (`scripts/ort_setup.py`: piper-tts keeps pulling the plain one in).
+Her reference latents are cached in `musetalk_out/` after the first start, so a PC without CUDA encodes them once.
+
+Make the ONNX copy once, on a PC with CUDA (it goes in `models/musetalk_onnx/`, 1.7 GB):
 
 ```bash
-python scripts/musetalk_onnx.py --export      # models/musetalk_onnx/ from models/musetalk (needs CUDA PyTorch, onnx)
+python scripts/musetalk_onnx.py --export      # from models/musetalkV15 (needs CUDA PyTorch and onnx)
 python scripts/musetalk_onnx.py --reference   # PyTorch's answers for fixed inputs
-python scripts/musetalk_onnx.py --check       # ONNX Runtime against them (needs onnxruntime-directml for the GPU)
+python scripts/musetalk_onnx.py --check       # ONNX Runtime against them
 ```
 
 #### MuseTalk Setup
