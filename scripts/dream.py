@@ -250,6 +250,9 @@ LIPSYNC_ENABLED = config["Config"]["DREAM"].get("LipsyncEnabled", True)
 # copy on the GPU through DirectML when it's there (scripts/musetalk_onnx.py); otherwise PyTorch on the CPU.
 # torch / onnx pick one.
 LIPSYNC_ENGINE = config["Config"]["DREAM"].get("LipsyncEngine", "auto")
+# --type: what you say comes in as typed lines (stdin) instead of the microphone - no wake word needed.
+# For trying her out without a mic, and for tests. She still speaks, with lip-sync.
+TYPE_MODE = "--type" in sys.argv
 # 2.5D parallax on the avatar videos (depth_effect.py); off unless Enabled is true
 DEPTH_EFFECT    = {**depth_effect.DEFAULTS, **config["Config"]["DREAM"].get("DepthEffect", {})}
 
@@ -1931,6 +1934,32 @@ class VideoStateManager:
 
 # ==================== MAIN VOICE LOOP ====================
 
+def _make_startup_cache_later():
+    """Once MuseTalk is loaded, render the startup line with lip-sync and keep it for next time (quietly: nothing
+    is shown or played now)."""
+    deadline = time.time() + 600
+    while not _musetalk_loaded and time.time() < deadline and _state["running"]:
+        time.sleep(1)
+    if not _musetalk_loaded or (os.path.exists(STARTUP_VID) and os.path.exists(STARTUP_WAV)):
+        return
+    tmp = os.path.join(AUDIO_DIR, "startup_make.wav")
+    try:
+        if not _synthesize(STARTUP_TEXT, tmp, None):
+            return
+        with _musetalk_lock:   # after any line she's lip-syncing right now
+            vid = run_musetalk(tmp)
+        if vid and os.path.exists(vid):
+            _save_lipsync_cache(STARTUP_TEXT, tmp, vid, STARTUP_WAV, STARTUP_VID)
+    except Exception as e:
+        console.print(f"[dim]Startup lip-sync for next time skipped ({e})[/dim]")
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
 def voice_loop():
     # Load the Piper voice now so it's warm by the time the intro clip ends.
     threading.Thread(target=_synthesize_warmup, daemon=True).start()
@@ -1961,10 +1990,9 @@ def voice_loop():
     # First-run path: wait for MuseTalk models to be ready, then speak() will
     # run inference and auto-save startup_intro.mp4 + startup.wav for next run.
     if LIPSYNC_ENABLED and not (os.path.exists(STARTUP_VID) and os.path.exists(STARTUP_WAV)):
-        console.print("[dim]First run — waiting for MuseTalk to generate startup cache...[/dim]")
-        deadline = time.time() + 120
-        while not _musetalk_loaded and time.time() < deadline:
-            time.sleep(0.5)
+        # No lip-synced greeting saved yet: she greets you now (it used to wait up to 2 minutes for MuseTalk,
+        # looping the idle clip), and the lip-synced one is made in the background for the next start.
+        threading.Thread(target=_make_startup_cache_later, daemon=True).start()
 
     if os.path.exists(STARTUP_VID) and os.path.exists(STARTUP_WAV):
         console.print("[green]Startup lipsync cache hit[/green]")
@@ -2001,7 +2029,20 @@ def voice_loop():
 
     while _state["running"]:
         try:
-            if not follow_up:
+            if TYPE_MODE:
+                set_state("listening")
+                console.print("[bold yellow]Type to her (Enter sends; empty line or end of input quits):[/bold yellow]")
+                try:
+                    user_text = sys.stdin.readline()
+                except Exception:
+                    user_text = ""
+                if not user_text.strip():
+                    speak("Goodbye.")
+                    _state["running"] = False
+                    break
+                user_text = user_text.strip()
+                follow_up = False
+            elif not follow_up:
                 trigger = listen_for_wake_word()
 
                 if trigger is None or not _state["running"]:
@@ -2013,22 +2054,23 @@ def voice_loop():
                     continue
 
                 speak(_state.pop("wake_line", None) or _wake_greeting())
-            follow_up = False
-            set_state("listening")
-            console.print("[bold yellow]Listening for command...[/bold yellow]")
+            if not TYPE_MODE:
+                follow_up = False
+                set_state("listening")
+                console.print("[bold yellow]Listening for command...[/bold yellow]")
 
-            if not _record_clip(AUDIO_FILE, RECORD_SECONDS, until_quiet=True):
-                speak("I didn't catch that.")
-                continue
+                if not _record_clip(AUDIO_FILE, RECORD_SECONDS, until_quiet=True):
+                    speak("I didn't catch that.")
+                    continue
 
-            if not check_audio_levels():
-                speak("I couldn't hear you clearly.")
-                continue
+                if not check_audio_levels():
+                    speak("I couldn't hear you clearly.")
+                    continue
 
-            user_text = transcribe_file(AUDIO_FILE)
-            if not user_text:
-                speak("I didn't catch that.")
-                continue
+                user_text = transcribe_file(AUDIO_FILE)
+                if not user_text:
+                    speak("I didn't catch that.")
+                    continue
 
             console.print(f"\n[bold green]You:[/bold green] {user_text}")
             set_state("idle")
@@ -2038,7 +2080,7 @@ def voice_loop():
             if MIND:
                 MIND.note_interaction()
                 try:   # how it was said: loudness, pitch, pace, pauses
-                    cues = mind_voice.analyze_wav(AUDIO_FILE)
+                    cues = None if TYPE_MODE else mind_voice.analyze_wav(AUDIO_FILE)
                     if cues:
                         console.print(f"[dim]Voice: {mind_voice.describe(cues) or 'ordinary'}[/dim]")
                 except Exception:

@@ -540,6 +540,11 @@ PyTorch, 4 for DirectML; `LipsyncBatch` overrides), and a warm-up at load keeps 
 Runtime's DirectML build in `venv311` by itself (`scripts/ort_setup.py`: piper-tts keeps pulling the plain one in).
 Her reference latents are cached in `musetalk_out/` after the first start, so a PC without CUDA encodes them once.
 
+Her greeting ("DREAM online...") is lip-synced from a saved clip (`videos/startup_intro.mp4`). When there isn't one
+yet, she greets you straight away without lip-sync and makes it in the background for the next start (she used to
+wait up to two minutes for MuseTalk first). `python scripts/dream.py --type` takes typed lines instead of the
+microphone (no wake word; an empty line quits), for trying her without a mic.
+
 Make the ONNX copy once, on a PC with CUDA (it goes in `models/musetalk_onnx/`, 1.7 GB):
 
 ```bash
