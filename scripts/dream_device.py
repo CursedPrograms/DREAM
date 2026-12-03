@@ -82,9 +82,10 @@ def onnx_providers(kind="loop"):
 
 
 def ollama_options(kind="loop", **options):
-    """Ollama "options" with the device applied: on the CPU num_gpu 0; on the GPU Ollama puts
-    as many layers on it as fit (all of them for DREAM's 4B models on a 6 GB card)."""
-    if not use_gpu(kind):
+    """Ollama "options" with the device applied: num_gpu 0 only when config.json says cpu. Otherwise
+    Ollama finds the GPU itself - NVIDIA or AMD - and puts as many layers on it as fit. (Not use_gpu():
+    that asks PyTorch for CUDA, which an AMD card hasn't got, and would push the LLM onto the CPU.)"""
+    if choice(kind) == "cpu":
         options["num_gpu"] = 0
     return options
 
@@ -117,7 +118,8 @@ def subprocess_env(kind="image"):
     the GPU is hidden from it when this kind of work belongs on the CPU, whatever it does inside."""
     env = dict(os.environ)
     if not use_gpu(kind):
-        env["CUDA_VISIBLE_DEVICES"] = "-1"
+        env["CUDA_VISIBLE_DEVICES"] = "-1"     # NVIDIA
+        env["HIP_VISIBLE_DEVICES"] = "-1"      # AMD (ROCm)
     return env
 
 
