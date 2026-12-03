@@ -530,6 +530,17 @@ It builds with Visual Studio or MinGW. On Linux, `cpp_dream/build_whisper_gpu.sh
 
 ### Lipsync Setup
 
+**MuseTalk on any GPU (in progress):** `scripts/musetalk_onnx.py` exports MuseTalk's three networks (Whisper-tiny encoder,
+UNet, VAE decoder) to ONNX and runs them with ONNX Runtime: DirectML on Windows (NVIDIA, AMD, Intel), CUDA, ROCm or the
+CPU. Checked against PyTorch on an RTX 2060 (2026-12-03): the face comes out the same (mean difference 0.002 on a
+-1..1 scale); 8 frames take 0.80 s through DirectML against 0.54 s through PyTorch CUDA. Not wired into lip-sync yet.
+
+```bash
+python scripts/musetalk_onnx.py --export      # models/musetalk_onnx/ from models/musetalk (needs CUDA PyTorch, onnx)
+python scripts/musetalk_onnx.py --reference   # PyTorch's answers for fixed inputs
+python scripts/musetalk_onnx.py --check       # ONNX Runtime against them (needs onnxruntime-directml for the GPU)
+```
+
 #### MuseTalk Setup
 
 <details>
