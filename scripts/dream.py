@@ -475,6 +475,7 @@ _musetalk_lock = threading.Lock()   # prevents concurrent GPU inference
 # Reference-video caches — populated once on first run_musetalk() call
 _mt_ref_cycle  = None   # (frame_list_cycle, coord_list_cycle, latent_list_cycle)
 _mt_ref_fp     = None   # FaceParsing instance (reused across calls)
+_mt_ref_blend  = None   # a PreparedBlend per reference frame (cycle order; None where there's no face)
 _mt_ref_fps    = 25.0   # fps of musetalk_talk.mp4
 _mt_timesteps = None
 
@@ -547,6 +548,11 @@ def _load_musetalk():
         # _musetalk_loaded is only set True once the cache is ready, so
         # run_musetalk() will never be called before this completes.
         _build_ref_cache()
+        # MuseTalk's face detector turns cuDNN's autotuner on for everything; with it every new batch shape (the
+        # last, short batch of each line) is timed afresh - seconds on the first line. The fixed choice is as fast.
+        torch.backends.cudnn.benchmark = False
+        if _mt_ref_cycle is not None:
+            _warm_musetalk()
 
         _musetalk_loaded = True
         console.print("[green]OK[/green] MuseTalk ready (models + reference cache)")
@@ -558,13 +564,36 @@ def _load_musetalk():
         return False
 
 
+def _mt_batch_size():
+    return int(config["Config"]["DREAM"].get("LipsyncBatch", 0)) or (4 if _mt_onnx is not None else 8)
+
+
+def _warm_musetalk():
+    """One silent batch through the networks at load time, so her first real line isn't the slow one (the GPU
+    builds its kernels on first use: 14.6 s instead of 3.1 s for a short line on an RTX 2060)."""
+    try:
+        import torch
+        bs = _mt_batch_size()
+        lat = _mt_ref_cycle[2][0]
+        lb = lat.repeat(bs, 1, 1, 1) if hasattr(lat, "repeat") else lat
+        if _mt_onnx is not None:
+            _mt_onnx.frames(lb.float().cpu().numpy(), np.zeros((bs, 50, 384), np.float32))
+        else:
+            with torch.inference_mode():
+                af = _mt_pe(torch.zeros(bs, 50, 384, device=_mt_device, dtype=_mt_weight_dtype))
+                pred = _mt_unet.model(lb.to(_mt_device, _mt_weight_dtype), _mt_timesteps, encoder_hidden_states=af).sample
+                _mt_vae.decode_latents(pred)
+    except Exception as e:
+        console.print(f"[dim]MuseTalk warm-up skipped ({e})[/dim]")
+
+
 def _build_ref_cache():
     """
     Extract frames from musetalk_talk.mp4, detect face landmarks, and
     VAE-encode all reference frames.  Results are stored in the _mt_ref_*
     module globals and reused on every run_musetalk() call.
     """
-    global _mt_ref_cycle, _mt_ref_fp, _mt_ref_fps
+    global _mt_ref_cycle, _mt_ref_fp, _mt_ref_fps, _mt_ref_blend
 
     if _mt_ref_cycle is not None:
         return
@@ -641,6 +670,42 @@ def _build_ref_cache():
                 pass
 
         _mt_ref_fp    = FaceParsing(left_cheek_width=90, right_cheek_width=90)
+
+        # ── Blend masks: face parsing on each reference frame, once (it was most of the time per spoken
+        #    frame), cached on disk with the latents; same pixels as get_image(mode="jaw") ─────────────
+        from musetalk.utils.blending import get_image_mask, PreparedBlend
+        mask_cache = os.path.join(MUSETALK_OUT_DIR, f"{input_basename}_masks.pt")
+        masks = None
+        if os.path.exists(mask_cache):
+            try:
+                saved = torch.load(mask_cache, map_location="cpu", weights_only=False)
+                if saved.get("key") == latent_key:
+                    masks = saved["masks"]
+            except Exception:
+                masks = None
+        if masks is None:
+            console.print("[dim]Making blend masks (one-time)...[/dim]")
+            masks = []
+            for bbox, frame in zip(coord_list, frame_list):
+                if bbox == coord_placeholder:
+                    masks.append(None)
+                    continue
+                x1, y1, x2, y2 = bbox
+                masks.append(get_image_mask(frame, [x1, y1, x2, min(y2 + extra_margin, frame.shape[0])],
+                                            mode="jaw", fp=_mt_ref_fp))
+            try:
+                torch.save({"key": latent_key, "masks": masks}, mask_cache)
+            except Exception:
+                pass
+        blends = []
+        for bbox, frame, m in zip(coord_list, frame_list, masks):
+            if m is None:
+                blends.append(None)
+                continue
+            x1, y1, x2, y2 = bbox
+            blends.append(PreparedBlend(frame, [x1, y1, x2, min(y2 + extra_margin, frame.shape[0])], *m))
+        _mt_ref_blend = blends + blends[::-1]
+
         _mt_ref_cycle = (
             frame_list  + frame_list[::-1],
             coord_list  + coord_list[::-1],
@@ -682,7 +747,10 @@ def run_musetalk(audio_wav_path: str) -> str | None:
         from musetalk.utils.preprocessing import coord_placeholder
 
         extra_margin = 10
-        batch_size   = 8
+        # Frames per network call. Bigger batches overflow a 6 GB card into shared memory and crawl: on an RTX 2060
+        # (2026-12-03, one line, 41 frames) PyTorch took 3.3 s at 8 and 13.9 s at 12; ONNX DirectML 3.5 s at 4 and
+        # 7.4 s at 8. LipsyncBatch in config.json overrides (a 16 GB card may like more).
+        batch_size   = _mt_batch_size()
 
         if _mt_ref_cycle is None:
             console.print("[yellow]Reference cache not ready — lipsync skipped[/yellow]")
@@ -702,15 +770,54 @@ def run_musetalk(audio_wav_path: str) -> str | None:
         writer = imageio.get_writer(
             output_vid, fps=25, codec="libx264",
             quality=7, pixelformat="yuv420p", macro_block_size=None,
+            ffmpeg_params=["-preset", "ultrafast"],   # a one-off video, played once: speed over size
         )
 
-        # ── Single streaming pass: infer → composite → write per batch ────────
-        # torch.inference_mode() disables autograd graph construction — no
-        # gradient tracking overhead during forward passes.
+        # ── Two halves at once: the GPU makes the next batch of mouths while this second thread blends
+        #    the last one into her frames and encodes it (masks prepared once: _mt_ref_blend) ──────────
         console.print("[dim]MuseTalk inference...[/dim]")
+        import queue as _queue
+        work = _queue.Queue(maxsize=3)
+        state = {"written": 0, "error": None}
+
+        def compose():
+            idx = 0
+            buf = None
+            try:
+                while True:
+                    faces = work.get()
+                    if faces is None:
+                        return
+                    for rf in faces:
+                        k = idx % len(coord_list_cycle)
+                        idx += 1
+                        blend = _mt_ref_blend[k] if _mt_ref_blend else None
+                        bbox = coord_list_cycle[k]
+                        if bbox == coord_placeholder:
+                            continue
+                        ori_frame = frame_list_cycle[k]
+                        x1, y1, x2, y2 = bbox
+                        y2 = min(y2 + extra_margin, ori_frame.shape[0])
+                        try:
+                            rf_resized = cv2.resize(rf.astype(np.uint8), (x2 - x1, y2 - y1))
+                        except Exception:
+                            continue
+                        if blend is not None:
+                            if buf is None:
+                                buf = np.empty_like(ori_frame)
+                            composite = blend(ori_frame, rf_resized, buf)
+                        else:
+                            composite = get_image(ori_frame.copy(), rf_resized, [x1, y1, x2, y2], mode="jaw", fp=fp)
+                        writer.append_data(cv2.cvtColor(composite, cv2.COLOR_BGR2RGB))
+                        state["written"] += 1
+            except Exception as e:
+                state["error"] = e
+                while work.get() is not None:   # let the producer finish
+                    pass
+
         fp  = _mt_ref_fp
-        idx = 0
-        written = 0
+        composer = threading.Thread(target=compose, daemon=True)
+        composer.start()
         gen = datagen(
             whisper_chunks     = whisper_chunks,
             vae_encode_latents = latent_list_cycle,
@@ -718,32 +825,24 @@ def run_musetalk(audio_wav_path: str) -> str | None:
             delay_frame        = 0,
             device             = _mt_device,
         )
-        with torch.inference_mode():
-            for wb, lb in gen:
-                if _mt_onnx is not None:      # ONNX Runtime: positional encoding, UNet and VAE in one go
-                    faces = _mt_onnx.frames(lb.float().cpu().numpy(), wb.float().cpu().numpy())
-                else:
-                    af   = _mt_pe(wb)
-                    lb   = lb.to(dtype=_mt_weight_dtype)
-                    pred = _mt_unet.model(lb, _mt_timesteps, encoder_hidden_states=af).sample
-                    faces = _mt_vae.decode_latents(pred)
-                for rf in faces:
-                    bbox      = coord_list_cycle[idx % len(coord_list_cycle)]
-                    ori_frame = frame_list_cycle[idx % len(frame_list_cycle)].copy()
-                    idx += 1
-                    if bbox == coord_placeholder:
-                        continue
-                    x1, y1, x2, y2 = bbox
-                    y2 = min(y2 + extra_margin, ori_frame.shape[0])
-                    try:
-                        rf_resized = cv2.resize(rf.astype(np.uint8), (x2 - x1, y2 - y1))
-                    except Exception:
-                        continue
-                    composite = get_image(ori_frame, rf_resized, [x1, y1, x2, y2],
-                                          mode="jaw", fp=fp)
-                    writer.append_data(cv2.cvtColor(composite, cv2.COLOR_BGR2RGB))
-                    written += 1
+        try:
+            with torch.inference_mode():
+                for wb, lb in gen:
+                    if _mt_onnx is not None:      # ONNX Runtime: positional encoding, UNet and VAE in one go
+                        faces = _mt_onnx.frames(lb.float().cpu().numpy(), wb.float().cpu().numpy())
+                    else:
+                        af   = _mt_pe(wb)
+                        lb   = lb.to(dtype=_mt_weight_dtype)
+                        pred = _mt_unet.model(lb, _mt_timesteps, encoder_hidden_states=af).sample
+                        faces = _mt_vae.decode_latents(pred)
+                    work.put(faces)
+        finally:
+            work.put(None)
+            composer.join()
         writer.close()
+        if state["error"] is not None:
+            raise state["error"]
+        written = state["written"]
 
         if written == 0:
             # Every frame was skipped: an empty mp4 that can't be opened

@@ -532,8 +532,11 @@ It builds with Visual Studio or MinGW. On Linux, `cpp_dream/build_whisper_gpu.sh
 
 **MuseTalk on any GPU: `LipsyncEngine`.** `auto` (the default) keeps PyTorch on an NVIDIA card; without CUDA (AMD,
 Intel) DREAM runs MuseTalk's three networks (Whisper-tiny encoder, UNet, VAE decoder) through ONNX Runtime on the GPU
-(DirectML); `torch` or `onnx` pick one. Measured on an RTX 2060 (2026-12-03), one spoken line: 12.6 s through PyTorch
-CUDA, 16.1 s through ONNX DirectML, the same video (frames differ by half a shade of 255). `run.bat` keeps ONNX
+(DirectML); `torch` or `onnx` pick one. A short spoken line (1.6 s, 41 frames of 1080p) renders in **3.3 s** on an RTX 2060 through
+either engine (2026-12-03; it took 12.6 s through PyTorch and 16.1 s through DirectML before): the face-parsing blend
+masks are made once per reference frame and cached on disk with the latents (same pixels as before), the GPU makes
+the next batch while a second thread blends and encodes the last, batches stay small enough for a 6 GB card (8 for
+PyTorch, 4 for DirectML; `LipsyncBatch` overrides), and a warm-up at load keeps her first line fast too. `run.bat` keeps ONNX
 Runtime's DirectML build in `venv311` by itself (`scripts/ort_setup.py`: piper-tts keeps pulling the plain one in).
 Her reference latents are cached in `musetalk_out/` after the first start, so a PC without CUDA encodes them once.
 
