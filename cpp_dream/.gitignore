@@ -2,3 +2,4 @@
 build/
 models/
 *.log
+build-gpu/

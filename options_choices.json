@@ -20,6 +20,11 @@
     "large-v3-turbo",
     "turbo"
   ],
+  "Config/DREAM/WhisperEngine": [
+    "auto",
+    "torch",
+    "whispercpp"
+  ],
   "Config/DREAM/Device": [
     "cuda",
     "cpu",

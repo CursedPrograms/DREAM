@@ -2,8 +2,32 @@ cmake_minimum_required(VERSION 3.20)
 project(dream_cpp CXX C)
 
 if(NOT WIN32)
-    message(FATAL_ERROR "dream.exe uses the Win32 API (window, mic, speakers, serial) and only builds on Windows.")
+    # dream.exe uses the Win32 API (window, mic, speakers, serial); whisper_serve builds anywhere
+    message(STATUS "Not Windows: only whisper_serve is built (dream.exe is Windows only).")
 endif()
+
+# Whisper's GPU: NVIDIA and AMD both. vulkan runs on any GPU (NVIDIA, AMD, Intel) and needs the
+# Vulkan SDK to build (https://vulkan.lunarg.com); cuda is NVIDIA only and needs the CUDA Toolkit;
+# auto takes Vulkan when the SDK is there, else the CPU.
+set(DREAM_GPU "auto" CACHE STRING "Whisper's GPU backend: auto, vulkan, cuda or cpu")
+set_property(CACHE DREAM_GPU PROPERTY STRINGS auto vulkan cuda cpu)
+set(DREAM_GPU_USED "${DREAM_GPU}")
+if(DREAM_GPU_USED STREQUAL "auto")
+    find_package(Vulkan QUIET COMPONENTS glslc)
+    if(Vulkan_FOUND AND Vulkan_glslc_FOUND)
+        set(DREAM_GPU_USED "vulkan")
+    else()
+        set(DREAM_GPU_USED "cpu")
+    endif()
+endif()
+if(DREAM_GPU_USED STREQUAL "vulkan")
+    set(GGML_VULKAN ON CACHE BOOL "" FORCE)
+elseif(DREAM_GPU_USED STREQUAL "cuda")
+    set(GGML_CUDA ON CACHE BOOL "" FORCE)
+elseif(NOT DREAM_GPU_USED STREQUAL "cpu")
+    message(FATAL_ERROR "DREAM_GPU is '${DREAM_GPU}': use auto, vulkan, cuda or cpu")
+endif()
+message(STATUS "Whisper runs on: ${DREAM_GPU_USED}")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -70,6 +94,7 @@ if(NOT EXISTS "${WHISPER_MODEL}")
 endif()
 
 # ---- dream.exe ----
+if(WIN32)
 add_executable(dream
     main.cpp
     brain.cpp
@@ -88,14 +113,29 @@ add_executable(dream
     video.cpp
     wav.cpp
 )
-target_compile_options(dream PRIVATE -O2 -Wall -Wno-unused-function)
+if(MINGW)
+    target_compile_options(dream PRIVATE -O2 -Wall -Wno-unused-function)
+endif()
 target_link_libraries(dream PRIVATE
     whisper nlohmann_json::nlohmann_json
     winmm winhttp mfplat mfreadwrite mfuuid ole32 uuid setupapi iphlpapi ws2_32 user32 gdi32)
 # One self-contained exe: no libstdc++/libgcc/winpthreads DLLs to carry around.
-target_link_options(dream PRIVATE -static)
+if(MINGW)
+    target_link_options(dream PRIVATE -static)
+endif()
 
 # A small program to check Whisper works on its own: whisper_probe <model> <wav>
 add_executable(whisper_probe EXCLUDE_FROM_ALL whisper_probe.cpp wav.cpp)
 target_link_libraries(whisper_probe PRIVATE whisper)
-target_link_options(whisper_probe PRIVATE -static)
+if(MINGW)
+    target_link_options(whisper_probe PRIVATE -static)
+endif()
+endif()   # WIN32
+
+# Whisper for the Python DREAMs (scripts/whisper_model.py, WhisperEngine): the model loaded once,
+# WAV files transcribed on request, on the GPU picked above. whisper_serve <model.bin> [--cpu]
+add_executable(whisper_serve whisper_serve.cpp wav.cpp)
+target_link_libraries(whisper_serve PRIVATE whisper nlohmann_json::nlohmann_json)
+if(MINGW)
+    target_link_options(whisper_serve PRIVATE -static)
+endif()

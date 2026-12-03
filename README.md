@@ -135,7 +135,7 @@ DREAM is a robot too: this PC is her body, the way servos and boards are the oth
 | **Part** | **Her build** |
 |-----------|---------|
 | CPU | Ryzen 5 5600X (6 cores, 12 threads): her voice (Piper), and all her image work (looks, dreams, DeepDream, faces) so it never slows the conversation |
-| GPU 0 | RTX 2060, 6 GB: Whisper, the wake word, her LLM and lip-sync (`Device: cuda`) |
+| GPU 0 | RTX 2060, 6 GB: Whisper, the wake word, her LLM and lip-sync (`Device: cuda`) . AMD cards work too: Ollama on the GPU, Whisper through whisper.cpp on Vulkan (`WhisperEngine`) |
 | RAM | 64 GB DDR4-3200 (2 x 32 GB) |
 | Motherboard | B450 (AM4); the second x16 slot is PCIe 2.0 x4 |
 | Storage | 1 TB NVMe, 500 GB NVMe, 2 TB HDD |
@@ -499,6 +499,30 @@ Pick the model in the options menu (`WhisperModel`; `Device` picks CPU or GPU fo
 python scripts/whisper_model.py              # which model config.json picks
 python scripts/whisper_model.py --download   # download it
 ```
+
+#### NVIDIA and AMD: `WhisperEngine`
+
+Whisper runs on NVIDIA and AMD cards alike. `WhisperEngine` in the options menu picks what runs it:
+
+| `WhisperEngine` | What runs Whisper |
+|---|---|
+| `auto` (default) | PyTorch on an NVIDIA card (CUDA). Without CUDA (AMD, Intel, or no CUDA PyTorch): **whisper.cpp** on the GPU through **Vulkan**, if it's built. Otherwise PyTorch on the CPU. |
+| `torch` | always PyTorch (openai-whisper): CUDA or the CPU |
+| `whispercpp` | always whisper.cpp: Vulkan, CUDA or the CPU, whatever it was built with |
+
+`Device: cpu` keeps either on the CPU. To build whisper.cpp for the GPU:
+
+1. Install the Vulkan SDK (once), then open a new terminal:
+   ```bash
+   winget install --id KhronosGroup.VulkanSDK --interactive
+   ```
+2. Build it, and get its model (`cpp_dream/models/ggml-<WhisperModel>.bin`):
+   ```bash
+   cpp_dream\build_whisper_gpu.bat          # auto: Vulkan when the SDK is there; or: vulkan, cuda, cpu
+   download_weights.bat
+   ```
+
+It builds with Visual Studio or MinGW. On Linux, `cpp_dream/build_whisper_gpu.sh` builds it too (`sudo apt install libvulkan-dev glslc`). DREAM prints where Whisper runs when it starts, for example `Whisper small.en (whisper.cpp) on AMD Radeon RX 6800 (vulkan)`.
 
 </details>
 

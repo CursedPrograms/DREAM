@@ -51,10 +51,12 @@ echo.
 echo [2/6] Whisper speech model (WhisperModel in config.json)
 "%PY%" scripts\whisper_model.py --download
 if errorlevel 1 set "FAILED=!FAILED!, Whisper"
-REM dream.exe (cpp_dream) uses whisper.cpp's copy of the same model
-if exist "cpp_dream\build\dream.exe" (
+REM dream.exe and whisper_serve (cpp_dream, WhisperEngine) use whisper.cpp's copy of the same model
+set "WCPP="
+for %%F in ("cpp_dream\build\dream.exe" "cpp_dream\build-gpu\whisper_serve.exe" "cpp_dream\build-gpu\Release\whisper_serve.exe") do if exist %%F set "WCPP=1"
+if defined WCPP (
     for /f "delims=" %%G in ('""%PY%" scripts\whisper_model.py --ggml"') do set "GGML=%%G"
-    if defined GGML call :get "Whisper for dream.exe (!GGML!)" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/!GGML!" "cpp_dream\models\!GGML!"
+    if defined GGML call :get "Whisper for whisper.cpp (!GGML!)" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/!GGML!" "cpp_dream\models\!GGML!"
 )
 
 :voice

@@ -123,7 +123,7 @@ Webcam &rarr; face prints (who is there) + a vision model (what is there) &rarr;
         <thead><tr><th>PC</th><th></th></tr></thead>
         <tbody>
           <tr><td>RAM</td><td>8&nbsp;GB+</td></tr>
-          <tr><td>CPU / GPU</td><td>Works on CPU alone (slowly). An NVIDIA GPU makes replies much faster. New or different GPU? Pick models to fit it in the options menu: no code changes</td></tr>
+          <tr><td>CPU / GPU</td><td>Works on CPU alone (slowly). An NVIDIA or AMD GPU makes replies much faster (AMD: Ollama on the GPU, Whisper through whisper.cpp on Vulkan). New or different GPU? Pick models to fit it in the options menu: no code changes</td></tr>
           <tr><td>OS</td><td>Windows 10/11 or Linux (the C++ build is Windows only)</td></tr>
           <tr><td>Peripherals</td><td>USB microphone, speakers, optional webcam</td></tr>
         </tbody>
@@ -326,6 +326,7 @@ Webcam &rarr; face prints (who is there) + a vision model (what is there) &rarr;
           <tr><td><code>VisionModel</code> (seeing)</td><td><code>gemma3:4b-it-qat</code></td><td>14 vision models, <code>moondream:1.8b</code> to <code>gemma3:27b</code>. The same gemma3 for both means one model in the GPU</td></tr>
           <tr><td><code>WhisperModel</code> (hearing)</td><td><code>tiny</code></td><td>All 14 Whisper models, <code>tiny.en</code> to <code>large-v3</code> and <code>turbo</code></td></tr>
           <tr><td><code>Device</code></td><td><code>cuda</code></td><td>CPU or GPU for the conversation loop (Whisper, the wake word, the LLM, lip-sync). On an RTX 2060 she answers in 7.4&nbsp;s instead of 9.3&nbsp;s</td></tr>
+<tr><td><code>WhisperEngine</code></td><td><code>auto</code></td><td>What runs Whisper: PyTorch on an NVIDIA card; without CUDA (AMD, Intel), whisper.cpp on the GPU through Vulkan; else the CPU. <code>torch</code> or <code>whispercpp</code> pick one</td></tr>
           <tr><td><code>ImageDevice</code></td><td><code>cpu</code></td><td>Her looks, dreams, DeepDream, depth and faces: kept off the GPU so they never slow the loop</td></tr>
           <tr><td><code>PiperDevice</code></td><td><code>cpu</code></td><td>Her voice. <code>cuda</code> measured slower (4.8&nbsp;s vs 2.8&nbsp;s)</td></tr>
           <tr><td><code>ModelBackup</code></td><td><code>F:/AIModels</code></td><td>Spare model copies: <code>download_weights.bat</code> copies from here instead of downloading</td></tr>

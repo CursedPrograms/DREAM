@@ -16,6 +16,15 @@ The .en models are English only, and a little better at it below medium.
 
 On the GPU (Device cuda) it's about 4x faster than the CPU: small.en takes 0.5 s
 instead of 2 s on an RTX 2060, with 1.4 GB of VRAM.
+
+Config/DREAM/WhisperEngine picks what runs it, for NVIDIA and AMD alike:
+    auto        PyTorch on an NVIDIA GPU (CUDA); otherwise whisper.cpp (cpp_dream's whisper_serve)
+                when it's built - on the GPU through Vulkan, so AMD and Intel cards too;
+                otherwise PyTorch on the CPU
+    torch       always PyTorch (openai-whisper): CUDA or the CPU
+    whispercpp  always whisper.cpp: Vulkan, CUDA or the CPU, whatever it was built with
+Device cpu keeps either on the CPU. Build whisper.cpp with cpp_dream/build_whisper_gpu.bat;
+download_weights.bat fetches its model (cpp_dream/models/ggml-<model>.bin).
 """
 
 import json
@@ -28,6 +37,7 @@ CONFIG_PATH = os.path.join(ROOT_DIR, "config.json")
 MODELS = ["tiny.en", "tiny", "base.en", "base", "small.en", "small", "medium.en", "medium",
           "large-v1", "large-v2", "large-v3", "large", "large-v3-turbo", "turbo"]
 DEFAULT = "tiny"
+ENGINES = ["auto", "torch", "whispercpp"]
 
 # whisper.cpp names its files after the full model name
 _GGML_ALIASES = {"large": "large-v3", "turbo": "large-v3-turbo"}
@@ -55,10 +65,40 @@ def device():
     return dream_device.torch_device()
 
 
+def engine():
+    return _setting("WhisperEngine", ENGINES, "auto")
+
+
+def _load_cpp(cpu, say_why):
+    """whisper.cpp's whisper_serve with the chosen model, or None (and why, when say_why)."""
+    import whisper_cpp
+    exe, model = whisper_cpp.exe_path(), whisper_cpp.model_path(ggml_file())
+    if not exe or not os.path.isfile(model):
+        if say_why:
+            print("config.json: WhisperEngine is 'whispercpp' but "
+                  + ("whisper_serve isn't built (cpp_dream/build_whisper_gpu.bat)" if not exe else
+                     f"{os.path.relpath(model, ROOT_DIR)} is missing (download_weights.bat)")
+                  + " - using PyTorch")
+        return None
+    try:
+        return whisper_cpp.WhisperCpp(exe, model, cpu=cpu)
+    except Exception as e:
+        print(f"whisper.cpp didn't start ({e}) - using PyTorch")
+        return None
+
+
 def load():
-    """The chosen model on the chosen device. Returns (model, description)."""
+    """The chosen model on the chosen engine and device. Returns (model, description)."""
+    import dream_device
+    n, eng = name(), engine()
+    cpu_only = dream_device.choice("loop") == "cpu"
+    if eng == "whispercpp" or (eng == "auto" and not cpu_only and not dream_device._gpu_present()):
+        m = _load_cpp(cpu_only, say_why=eng == "whispercpp")
+        if m is not None:
+            where = "CPU" if not m.gpu else f"{m.device_name} ({m.device.type})"
+            return m, f"Whisper {n} (whisper.cpp) on {where}"
     import whisper
-    n, d = name(), device()
+    d = device()
     return whisper.load_model(n, device=d), f"Whisper {n} on {d.upper()}"
 
 

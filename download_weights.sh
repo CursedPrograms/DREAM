@@ -57,6 +57,12 @@ curl -L https://download.pytorch.org/models/resnet18-5c106cde.pth \
 # 7. Whisper speech model: the one WhisperModel in config.json picks (set it with options.sh)
 unset HF_ENDPOINT
 python3 scripts/whisper_model.py --download
+# whisper_serve (cpp_dream, WhisperEngine) uses whisper.cpp's copy of the same model
+if [ -x cpp_dream/build-gpu/whisper_serve ]; then
+  GGML="$(python3 scripts/whisper_model.py --ggml)"
+  [ -f "cpp_dream/models/$GGML" ] || { mkdir -p cpp_dream/models && curl -L -f -o "cpp_dream/models/$GGML" \
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$GGML"; }
+fi
 
 echo "------------------------------------------------"
 echo "✅ All weights have been downloaded successfully!"

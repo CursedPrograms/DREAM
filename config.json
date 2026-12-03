@@ -21,6 +21,7 @@
       "DreamImageModel": "auto",
       "ModelBackup": "F:/AIModels",
       "WhisperModel": "small.en",
+      "WhisperEngine": "auto",
       "Device": "cuda",
       "ImageDevice": "cpu",
       "PiperDevice": "cpu",
