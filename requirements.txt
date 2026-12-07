@@ -12,7 +12,7 @@ huggingface_hub
 
 # --- Vision & Imaging (The Modern Stack) ---
 opencv-python==4.10.0.84
-Pillow==10.3.0
+Pillow==13.0.0
 imageio
 scikit-image
 mtcnn
