@@ -1,6 +1,6 @@
 # --- AI & Deep Learning Foundations ---
 --extra-index-url https://download.pytorch.org/whl/cu121
-torch==2.5.1+cu121
+torch==2.13.0
 torchvision
 torchaudio==2.5.1+cu121
 tensorflow==2.16.1
