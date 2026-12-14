@@ -188,6 +188,7 @@ These pins match `dream_sensors/dream_sensors.ino`.
 
 #### RGB strip (40 x NeoPixel)
 - Data → Pin 6
+- For Pong it is read as an 8 x 5 grid, pixel 0 top-left. If the game comes out mirrored or zig-zagged, flip `GRID_FLIP_X`, `GRID_FLIP_Y` or `GRID_SERPENTINE` at the top of the Pong section in `dream_sensors.ino`
 - 5V and GND from a supply that can carry it (40 pixels can draw over 2 A at full white; share GND with the Arduino)
 
 #### mmWave radar (DFRobot C4001, UART)
@@ -788,6 +789,7 @@ Everything runs on this PC. Ollama serves the language model, Piper speaks, Whis
 | "Turn on / off the alarm", "arm / disarm the alarm" | Arms or disarms the PIR alarm on the sensor board |
 | "Lights red / blue / green / yellow / orange / purple / pink / cyan / white" | Sets the RGB strip (needs the word "lights", "make it" or "turn it") |
 | "Rainbow mode", "party lights", "lights off" | Rainbow animation, or lights off |
+| "Play Pong", "stop Pong" | Pong on the RGB shield. She plays both paddles until you steer the left (cyan) one from her page: **P** starts/stops, **Up/Down** or **W/S**, or a gamepad's d-pad / left stick. 15 s without a key and she takes your paddle back. While you play she trash-talks the points (first to 5 wins) |
 | "Tell NORA to stop the music", "tell NORA to turn her lights on", "tell KIDA01 to turn left for two seconds" | Tells a robot to do something, through RIFT (`POST /talk`, `verb: do`). Anything that moves a robot asks you first: say "yes" or "no" (no wake word needed). Unlocking a robot is never passed on |
 | "Ask MILA how she is", "how is NORA doing?", "what's NORA's status?" | Asks a robot its state through RIFT and reads out the main points |
 | "Hey TINA, ...", "ask TINA to ...", "fix the bug in NORA's sketch", "why isn't KIDA's Hailo responding?" | Hands the job to [TINA](../TINA) (code, files, tools, several steps) and says only her final answer. TINA's questions ("this moves NORA, go ahead?") are passed on for your yes or no |
@@ -1023,6 +1025,9 @@ The others: `HindsightUrl` (`auto`) in TINA's and NINA's `config.json`, `RIFT_ME
 | `ALARM_STATE ON` / `OFF` | The alarm was armed / disarmed |
 | `RGB_STATE RED` / `OFF` / `RAINBOW` | The lights changed |
 | `RGB_ERROR unknown color` | A colour name it doesn't know |
+| `PONG_MODE PLAYER` / `AUTO` | You took the paddle / she plays it again |
+| `PONG_POINT <YOU\|DREAM> <you> <dream>` | A point, and the score |
+| `PONG_WIN <YOU\|DREAM>` | Someone reached 5 |
 | `RADAR_ERROR ...` | The radar failed to start |
 | `I am Dream` | The answer to `WHO` |
 
@@ -1035,6 +1040,9 @@ The others: `HindsightUrl` (`auto`) in TINA's and NINA's `config.json`, `RIFT_ME
 | `ALARM ON` / `ALARM OFF` | Arms or disarms the PIR alarm |
 | `RGB <COLOR>` | Solid colour: RED, GREEN, BLUE, YELLOW, ORANGE, PURPLE, PINK, CYAN, WHITE |
 | `RGB RAINBOW` / `RGB OFF` | Rainbow animation / lights off |
+| `RGB PONG` | Pong on the 8x5 shield; she plays both sides |
+| `PONG UP` / `PONG DOWN` | Move your (left) paddle; you take over from her |
+| `PONG STOP` | Back to the rainbow |
 
 **Finding the right port.** COM numbers change, and this PC may also have the ARM robot's Arduino on it. So nothing here hard-codes a port: programs ask each candidate port `WHO` and use the one that answers `I am Dream` (`scripts/board_id.py`; the ARM controllers ask for `I am Arm` the same way). `python scripts/board_id.py` lists every port that answers, and by name. This means you **must reflash** an older board with the current sketch before it can be found.
 

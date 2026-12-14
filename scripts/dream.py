@@ -225,6 +225,9 @@ LIGHT_RAINBOW_TRIGGERS = [
     "rainbow lights", "lights rainbow", "make the lights rainbow",
     "rainbow mode", "party lights",
 ]
+# Pong on the RGB shield: you steer from her pages (static/js/pong.js), app.py trash-talks the points
+PONG_TRIGGERS = ["play pong", "lets play pong", "let's play pong", "start pong", "pong time"]
+PONG_STOP_TRIGGERS = ["stop pong", "stop playing pong", "no more pong", "quit pong", "end pong"]
 # Sent to the board as "RGB <NAME>" — dream_sensors.ino owns the actual RGB values.
 LIGHT_COLOR_NAMES = [
     "red", "green", "blue", "yellow", "orange", "purple", "pink", "cyan", "white",
@@ -2140,6 +2143,16 @@ def voice_loop():
             if any(t in lower for t in ALARM_ON_TRIGGERS):
                 ok = send_sensor_command("ALARM ON")
                 speak("Alarm enabled." if ok else "I can't reach the alarm board.")
+                continue
+
+            if any(t in lower for t in PONG_STOP_TRIGGERS):
+                ok = send_sensor_command("PONG STOP")
+                speak("Fine, quitter. Pong's off." if ok else "I can't reach the lights.")
+                continue
+
+            if any(t in lower for t in PONG_TRIGGERS):
+                ok = send_sensor_command("RGB PONG")
+                speak("Pong's on. Arrow keys on my page. Try not to suck." if ok else "I can't reach the lights.")
                 continue
 
             if any(t in lower for t in LIGHT_OFF_TRIGGERS):

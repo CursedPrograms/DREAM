@@ -750,11 +750,84 @@ def _handle_sensor_line(line: str):
         _log_sensor("alarm", "Alarm enabled" if _alarm_state["enabled"] else "Alarm disabled")
     elif line.startswith("RGB_STATE "):
         _sensor_status["rgb"] = line[10:].strip()          # OFF / RAINBOW / a colour: her mind's sunset needs it
+        if _sensor_status["rgb"] == "PONG":
+            _sensor_status["pong"] = {"player": False, "you": 0, "dream": 0}
+            _log_sensor("pong", "Pong on the lights")
+        else:
+            _sensor_status.pop("pong", None)
+    elif line.startswith("PONG_"):
+        _pong_line(line)
     elif line.startswith("RADAR_ERROR"):
         _sensor_status["radar_ok"] = False
         _log_sensor("error", "mmWave radar failed to start")
     _dream_on_sensor_line(line)
     push_event({"type": "sensor_status", **_sensor_snapshot()})
+
+# ── Pong on her RGB shield (dream_sensors.ino) ────────────────────────────────
+# The board plays the game; you steer the left paddle (keys on her pages, a gamepad: static/js/pong.js).
+# While you're playing she trash-talks the points, worded by her LLM in her own foul mouth.
+PONG_TALK_GAP_S = 6          # at most one remark this often (a win always gets one)
+PONG_TALK_CHANCE = 0.7       # a point gets a remark this often
+_pong_said = {"t": 0.0}
+PONG_FALLBACK = {
+    "DREAM": ["Ha! Get fucked.", "That's my point, you useless bastard.", "Too slow, dumbass.", "Fuck yes, mine again."],
+    "YOU": ["Oh, fuck off, lucky shot.", "Shit. Fine. One point.", "Bloody hell, you actually hit it."],
+    "WIN_DREAM": ["Game over, loser. I fucking own these lights.", "Five points, bitch. Who's the pong queen?"],
+    "WIN_YOU": ["You beat me? Fuck. Rematch, right now.", "Bollocks. You win. Don't get cocky."],
+}
+
+def _pong_line(line: str):
+    pong = _sensor_status.setdefault("pong", {"player": False, "you": 0, "dream": 0})
+    parts = line.split()
+    if parts[0] == "PONG_MODE":
+        pong["player"] = len(parts) > 1 and parts[1] == "PLAYER"
+        if pong["player"]:
+            pong.update(you=0, dream=0)
+        _log_sensor("pong", "You took the paddle" if pong["player"] else "She plays herself again")
+    elif parts[0] == "PONG_POINT" and len(parts) >= 4:
+        try:
+            pong["you"], pong["dream"] = int(parts[2]), int(parts[3])
+        except ValueError:
+            return
+        if pong["player"]:
+            _pong_talk(parts[1], pong["you"], pong["dream"], won=False)
+    elif parts[0] == "PONG_WIN" and len(parts) >= 2:
+        _log_sensor("pong", f"{'DREAM' if parts[1] == 'DREAM' else 'You'} won {pong['you']}:{pong['dream']}")
+        if pong["player"]:
+            _pong_talk(parts[1], pong["you"], pong["dream"], won=True)
+
+def _pong_talk(scorer: str, you: int, dream: int, won: bool):
+    now = time.time()
+    if _dream["sleeping"] or _dream["busy"]:
+        return
+    if not won and (now - _pong_said["t"] < PONG_TALK_GAP_S or random.random() > PONG_TALK_CHANCE):
+        return
+    _pong_said["t"] = now
+    threading.Thread(target=_pong_say, args=(scorer, you, dream, won), daemon=True).start()
+
+def _pong_say(scorer: str, you: int, dream: int, won: bool):
+    mine = scorer == "DREAM"
+    if won:
+        what = f"You just won the game, {dream} to {you}" if mine else f"They just beat you at the game, {you} to {dream}"
+    else:
+        what = "You just scored" if mine else "They just scored on you"
+    situation = (f"You're playing Pong against the person in the room, on the LED lights on your sensor board: "
+                 f"they have the cyan paddle, you the pink one. {what}. The score is you {dream}, them {you}. "
+                 "Say ONE short spoken line about it, max 15 words.")
+    text = ""
+    try:
+        if mind_llm is not None:
+            text = mind_llm.generate(f"System: {SYSTEM_PROMPT}\n\n{situation}\nYou:", num_predict=40,
+                                     temperature=0.95, timeout=30) or ""
+    except Exception:
+        text = ""
+    text = SPOKEN_JUNK.sub("", text.split("\n")[0]).strip().strip('"')
+    if text.lower().startswith("dream:"):
+        text = text[6:].strip()
+    if not text:
+        key = ("WIN_" if won else "") + ("DREAM" if mine else "YOU")
+        text = random.choice(PONG_FALLBACK[key])
+    _announce(text)
 
 def _sensor_port():
     """Explicit ALARM_SERIAL_PORT if set, else whichever port answers "I am Dream"."""
@@ -980,6 +1053,8 @@ ALARM_OFF_TRIGGERS = ["turn off the alarm", "disable the alarm", "disarm the ala
 ALARM_ON_TRIGGERS  = ["turn on the alarm", "enable the alarm", "arm the alarm", "alarm on"]
 LIGHT_OFF_TRIGGERS = ["lights off", "turn off the lights", "turn the lights off", "lights out"]
 LIGHT_RAINBOW_TRIGGERS = ["rainbow lights", "lights rainbow", "make the lights rainbow", "rainbow mode", "party lights"]
+PONG_TRIGGERS = ["play pong", "lets play pong", "let's play pong", "start pong", "pong time"]
+PONG_STOP_TRIGGERS = ["stop pong", "stop playing pong", "no more pong", "quit pong", "end pong"]
 LIGHT_COLOR_NAMES = ["red", "green", "blue", "yellow", "orange", "purple", "pink", "cyan", "white"]
 
 _dream = {
@@ -1051,6 +1126,13 @@ def _sensor_voice_command(lower: str):
         return "Alarm disabled." if send_alarm_command(False) else "I can't reach the alarm board."
     if any(t in lower for t in ALARM_ON_TRIGGERS):
         return "Alarm enabled." if send_alarm_command(True) else "I can't reach the alarm board."
+    if any(t in lower for t in PONG_STOP_TRIGGERS):
+        return ("Fine, quitter. Pong's off." if send_sensor_command("PONG STOP") else "I can't reach the lights.")
+    if any(t in lower for t in PONG_TRIGGERS):
+        return (random.choice(["Pong's on. Arrow keys or your gamepad. Try not to suck.",
+                               "Oh, you want your ass kicked? Pong's on. Up and down arrows.",
+                               "Pong time, bitch. You're cyan, I'm pink."])
+                if send_sensor_command("RGB PONG") else "I can't reach the lights.")
     if any(t in lower for t in LIGHT_OFF_TRIGGERS):
         return "Lights off." if send_sensor_command("RGB OFF") else "I can't reach the lights."
     if any(t in lower for t in LIGHT_RAINBOW_TRIGGERS):
@@ -1657,7 +1739,7 @@ def api_alarm_set():
     return jsonify(_alarm_state)
 
 # Commands scripts/dream.py (or anything else on this PC) may send to the board.
-_SENSOR_COMMANDS = {"BUZZER", "ALARM ON", "ALARM OFF", "RGB OFF", "RGB RAINBOW"}
+_SENSOR_COMMANDS = {"BUZZER", "ALARM ON", "ALARM OFF", "RGB OFF", "RGB RAINBOW", "PONG UP", "PONG DOWN", "PONG STOP"}
 
 # ── Talking with KIDA-01 (peer_talk.py) ────────────────────────────────────────
 # When RIFT pairs her with another robot that has a mind, they play rock paper

@@ -1,6 +1,7 @@
 #include <Adafruit_NeoPixel.h>
 #include <SoftwareSerial.h>
 #include "DFRobot_C4001.h"
+#include "talk_bf.h"   // the fleet's Brainfuck talking (see TALKING below)
 
 // Pin definitions
 const int PIR_PIN    = 4;
@@ -98,6 +99,162 @@ void updateRainbow() {
   rainbowHue += 256; // increment; wraps naturally at 65536
 }
 
+// ---- PONG on the 8x5 NeoPixel shield ----
+// "RGB PONG": she plays both paddles herself, as a light show.
+// "PONG UP" / "PONG DOWN": you take the left paddle (cyan); she plays the right (pink).
+//   PONG_HUMAN_TIMEOUT without a key and she takes your paddle back.
+// "PONG STOP", or any other RGB command: back to normal.
+// Prints PONG_MODE PLAYER/AUTO, PONG_POINT <YOU|DREAM> <you> <dream>, PONG_WIN <YOU|DREAM>.
+const uint8_t GRID_W = 8, GRID_H = 5;   // the shield: 8 across, 5 down, pixel 0 top-left
+const bool GRID_SERPENTINE = false;     // true if the rows zig-zag
+const bool GRID_FLIP_X = false;         // true if left and right come out mirrored
+const bool GRID_FLIP_Y = false;         // true if up and down come out mirrored
+const int8_t PONG_PAD = 2;              // paddle height
+const uint8_t PONG_WIN = 5;             // points to win a game
+const unsigned long PONG_HUMAN_TIMEOUT = 15000;
+const unsigned long PONG_START_MS = 230, PONG_FASTEST_MS = 90;
+
+bool pongOn = false, pongHuman = false, pongResetPending = false;
+int8_t padL = 1, padR = 1, ballX = 3, ballY = 2, ballDX = 1, ballDY = 1;
+uint8_t scoreYou = 0, scoreDream = 0;
+int8_t pongWinner = 0;                  // during the win flash: -1 you, 1 DREAM
+unsigned long pongLast = 0, pongStepMs = PONG_START_MS, pongPauseUntil = 0, pongHumanLast = 0;
+
+uint16_t gridIndex(int8_t x, int8_t y) {
+  if (GRID_FLIP_X) x = GRID_W - 1 - x;
+  if (GRID_FLIP_Y) y = GRID_H - 1 - y;
+  if (GRID_SERPENTINE && (y & 1)) x = GRID_W - 1 - x;
+  return y * GRID_W + x;
+}
+
+void pongBlip(unsigned int hz, unsigned int ms) {
+  // the alarm, the manual tone and her Brainfuck talking own the buzzer while they're on
+  if (!alarmActive && !toneActive && talkUtterance < 0 && !talkMuted) tone(BUZZER_PIN, hz, ms);
+}
+
+void pongServe(int8_t toward) {
+  ballX = toward < 0 ? GRID_W / 2 : GRID_W / 2 - 1;
+  ballY = random(GRID_H);
+  ballDX = toward;
+  ballDY = random(2) ? 1 : -1;
+  pongStepMs = PONG_START_MS;
+}
+
+void pongStart() {
+  pongOn = true; pongHuman = false; pongResetPending = false; pongWinner = 0;
+  scoreYou = scoreDream = 0;
+  padL = padR = (GRID_H - PONG_PAD) / 2;
+  pongServe(random(2) ? 1 : -1);
+  pongPauseUntil = millis() + 600;
+  Serial.println("RGB_STATE PONG");
+}
+
+void pongStop() {
+  pongOn = false; pongHuman = false;
+}
+
+// She chases the ball when it's coming her way; skill = chance per step that she moves right.
+void pongAI(int8_t &pad, bool right, uint8_t skill) {
+  bool coming = right ? ballDX > 0 : ballDX < 0;
+  int8_t target = coming ? ballY : GRID_H / 2;   // not coming: drift back to the middle
+  if ((uint8_t)random(100) >= skill) return;
+  if (target < pad) pad--;
+  else if (target > pad + PONG_PAD - 1) pad++;
+  pad = constrain(pad, 0, GRID_H - PONG_PAD);
+}
+
+void pongPoint(bool dreamScored) {
+  if (dreamScored) scoreDream++; else scoreYou++;
+  Serial.print("PONG_POINT "); Serial.print(dreamScored ? "DREAM " : "YOU ");
+  Serial.print(scoreYou); Serial.print(' '); Serial.println(scoreDream);
+  pongBlip(dreamScored ? 220 : 880, 250);
+  if (scoreDream >= PONG_WIN || scoreYou >= PONG_WIN) {
+    pongWinner = dreamScored ? 1 : -1;
+    Serial.print("PONG_WIN "); Serial.println(dreamScored ? "DREAM" : "YOU");
+    pongResetPending = true;
+    pongPauseUntil = millis() + 3000;
+  } else {
+    pongPauseUntil = millis() + 1000;
+  }
+  pongServe(dreamScored ? -1 : 1);   // the ball goes to whoever just missed
+}
+
+void pongStep() {
+  pongAI(padR, true, pongHuman ? 72 : 88);
+  if (!pongHuman) pongAI(padL, false, 88);
+
+  int8_t ny = ballY + ballDY;
+  if (ny < 0 || ny >= GRID_H) { ballDY = -ballDY; ny = ballY + ballDY; pongBlip(600, 15); }
+  int8_t nx = ballX + ballDX;
+  if (nx <= 0 || nx >= GRID_W - 1) {
+    int8_t pad = nx <= 0 ? padL : padR;
+    if (ny >= pad && ny < pad + PONG_PAD) {          // hit: back it goes, faster
+      ballDX = -ballDX;
+      ballDY = (ny == pad) ? -1 : 1;                 // the edge you hit it with sends it that way
+      if (random(4) == 0) ballDY = 0;                // now and then a straight one
+      ballY = constrain(ny, 0, GRID_H - 1);
+      if (pongStepMs > PONG_FASTEST_MS) pongStepMs -= 12;
+      pongBlip(1200, 20);
+      return;
+    }
+    pongPoint(nx <= 0);                              // missed: past the left = DREAM scores
+    return;
+  }
+  ballX = nx; ballY = ny;
+}
+
+void pongDraw() {
+  const uint32_t you = rgb.Color(0, 170, 255), dream = rgb.Color(255, 20, 120), ball = rgb.Color(255, 255, 255);
+  rgb.clear();
+  unsigned long now = millis();
+  if (now < pongPauseUntil) {
+    if (pongWinner) {                                // the winner's colour, flashing
+      if ((now / 200) % 2) for (int i = 0; i < NUM_PIXELS; i++) rgb.setPixelColor(i, pongWinner > 0 ? dream : you);
+    } else {                                         // the score, as two bars
+      for (int8_t i = 0; i < scoreYou && i < GRID_H; i++) rgb.setPixelColor(gridIndex(1, GRID_H - 1 - i), you);
+      for (int8_t i = 0; i < scoreDream && i < GRID_H; i++) rgb.setPixelColor(gridIndex(GRID_W - 2, GRID_H - 1 - i), dream);
+    }
+  } else {
+    for (int8_t i = 0; i < PONG_PAD; i++) {
+      rgb.setPixelColor(gridIndex(0, padL + i), you);
+      rgb.setPixelColor(gridIndex(GRID_W - 1, padR + i), dream);
+    }
+    rgb.setPixelColor(gridIndex(ballX, ballY), ball);
+  }
+  rgb.show();
+}
+
+void pongUpdate() {
+  unsigned long now = millis();
+  if (pongHuman && now - pongHumanLast > PONG_HUMAN_TIMEOUT) {
+    pongHuman = false;
+    Serial.println("PONG_MODE AUTO");
+  }
+  if (pongResetPending && now >= pongPauseUntil) {
+    pongResetPending = false; pongWinner = 0;
+    scoreYou = scoreDream = 0;
+  }
+  bool paused = now < pongPauseUntil;
+  if (now - pongLast < (paused ? 100 : pongStepMs)) return;
+  pongLast = now;
+  if (!paused) pongStep();
+  pongDraw();
+}
+
+void pongMove(int8_t dir) {
+  if (!pongOn) pongStart();
+  manualRGB = false;
+  if (!pongHuman) {                                  // you take over: a fresh game
+    pongHuman = true;
+    scoreYou = scoreDream = 0; pongWinner = 0; pongResetPending = false;
+    pongPauseUntil = millis() + 600;
+    Serial.println("PONG_MODE PLAYER");
+  }
+  pongHumanLast = millis();
+  padL = constrain(padL + dir, 0, GRID_H - PONG_PAD);
+  pongDraw();
+}
+
 // Gate for the PIR-triggered alarm. Ignores the request if the alarm has
 // been switched off, we're already alarming, or we triggered too recently
 // (see TRIGGER_COOLDOWN above).
@@ -126,6 +283,7 @@ void setup() {
   Serial.begin(9600);
 
   bootTime = millis();
+  randomSeed(analogRead(A0));   // A0 is unused: its noise makes every Pong game different
   lastMotionState = digitalRead(PIR_PIN); // don't treat the boot state as an edge
 
   rgb.begin();
@@ -156,7 +314,6 @@ void setup() {
 // "TALK:<u>" says utterance u (0-6 phrases, 7-13 replies; see talk_bf.h):
 // a Brainfuck program that prints the words, beeped one tone per symbol.
 // TALK_VOICE_PCT pitches it to DREAM's voice (deep and slow).
-#include "talk_bf.h"
 const uint8_t TALK_VOICE_PCT = 60;
 
 void loop() {
@@ -235,11 +392,24 @@ void loop() {
         setRGB(0, 0, 0);
       }
       Serial.println("ALARM_STATE OFF");
+    } else if (cmd.equalsIgnoreCase("RGB PONG")) {
+      manualRGB = false;
+      pongStart();
+    } else if (cmd.equalsIgnoreCase("PONG UP")) {
+      pongMove(-1);
+    } else if (cmd.equalsIgnoreCase("PONG DOWN")) {
+      pongMove(1);
+    } else if (cmd.equalsIgnoreCase("PONG STOP")) {
+      pongStop();
+      manualRGB = false;
+      Serial.println("RGB_STATE RAINBOW");
     } else if (cmd.equalsIgnoreCase("RGB OFF")) {
+      pongStop();
       manualRGB = true;
       setRGB(0, 0, 0);
       Serial.println("RGB_STATE OFF");
     } else if (cmd.equalsIgnoreCase("RGB RAINBOW")) {
+      pongStop();
       manualRGB = false;
       Serial.println("RGB_STATE RAINBOW");
     } else if (cmd.startsWith("RGB ") || cmd.startsWith("rgb ")) {
@@ -248,6 +418,7 @@ void loop() {
       bool matched = false;
       for (int i = 0; i < RGB_COLOR_COUNT; i++) {
         if (colorName.equalsIgnoreCase(RGB_COLOR_TABLE[i].name)) {
+          pongStop();
           manualRGB = true;
           setRGB(RGB_COLOR_TABLE[i].r, RGB_COLOR_TABLE[i].g, RGB_COLOR_TABLE[i].b);
           Serial.print("RGB_STATE ");
@@ -269,8 +440,9 @@ void loop() {
     }
   }
 
-  // --------- Idle rainbow ---------
-  if (!alarmActive && !toneActive && !manualRGB) {
-    updateRainbow();
+  // --------- Pong, or the idle rainbow ---------
+  if (!alarmActive && !toneActive) {
+    if (pongOn) pongUpdate();
+    else if (!manualRGB) updateRainbow();
   }
 }
